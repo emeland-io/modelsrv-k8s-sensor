@@ -18,6 +18,8 @@ variables:
   # Point the SBOM at the server binary (container images get their own SBOM
   # from docker-sbom).
   GO_SBOM_OPTS: "-main cmd/modelsrv"
+  # stop the default test to run the e2e tests. Instead run the e2e separately in their own job.
+  GO_TEST_ARGS: "-skip e2e"
 
 # modelsrv has no root Dockerfile; lint both real Dockerfiles. hadolint is a
 # single TBC job, so matrix it over the two files like the build.
