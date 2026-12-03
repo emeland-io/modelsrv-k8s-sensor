@@ -43,8 +43,6 @@ e2e-test:
     - when: never
   stage: package-test
   image: kindest/node:v1.24.0
-  services:
-    - docker:20.10.16-dind
   variables:
     DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_HOST: "tcp://docker:2376"
