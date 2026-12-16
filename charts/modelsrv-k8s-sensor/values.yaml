@@ -47,6 +47,14 @@ manager:
   helmReleaseScanning: true
   # Downstream modelsrv base API URLs to register at startup (each must include /api).
   subscriberUrls: []
+  # Report API resources served by the cluster that the sensor neither maps nor ignores.
+  apiResourceCheck: true
+  # Re-scan period for the API resource check (Go duration); "0" scans only at startup.
+  apiResourceScanInterval: "10m"
+  # Overrides of the API resource classification table: <group/version/resource>: known|ignored|reported.
+  # Core resources are written v1/<resource>; version and resource may be "*".
+  # The API_RESOURCE_OVERRIDES env var still takes precedence over these.
+  apiResources: {}
 
 service:
   type: ClusterIP

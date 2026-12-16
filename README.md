@@ -55,6 +55,38 @@ The sensor can watch Helm v3/v4 release Secrets (`helm.sh/release.v1`) and creat
 
 Enabled by default. Disable with `--helm-release-scanning=false` or env `FEATURE_HELM_RELEASE_SCANNING=false`.
 
+## API Resource Check
+
+The sensor reads all API resources the cluster serves and classifies each one by
+`group/version/resource` (core resources: `v1/<resource>`):
+
+- `known`: mapped to the EmELand model.
+- `ignored`: no finding.
+- `reported`: emits an "Unknown K8s API resource" finding on the cluster Context,
+  or on the sensor Node if there is no cluster Context.
+
+A resource that matches no table entry counts as `reported`. The built-in table marks
+every resource the sensor maps as `known` and all built-in Kubernetes groups as `ignored`.
+Version and resource may be the wildcard `*`; the most specific entry wins
+(`g/v/r` > `g/*/r` > `g/v/*` > `g/*/*`).
+
+Overrides are applied in order, and the last one wins:
+
+1. `--set-api-resource <key>=<label>` (repeatable)
+2. `API_RESOURCE_OVERRIDES="<key>=<label>,<key>=<label>"` (highest precedence)
+
+`known` can only be set on resources that the sensor maps.
+
+```sh
+manager --set-api-resource 'cert-manager.io/*/*=ignored' --list-api-resources
+manager --list-api-resources --api-resources-output=yaml   # includes the override chain
+```
+
+`--list-api-resources` prints the effective table without contacting the cluster
+and exits. Discovery re-runs every `--api-resource-scan-interval` (default `10m`,
+`0` = startup only); `--api-resource-check=false` (or
+`FEATURE_API_RESOURCE_CHECK=false`) disables the check.
+
 ## Authors
 
 * [cypherfox](https://gitlab.com/cypherfox)

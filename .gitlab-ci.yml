@@ -1,52 +1,50 @@
+# Kubernetes sensor pipeline. The shared TBC setup (golang + docker, kaniko,
+# pinned versions, Go 1.27.4) comes from modelsrv. This file only adds what is
+# specific to this repo, plus the runner workarounds modelsrv already needs.
 
-variables:
-  DOCKER_REGISTRY: registry.gitlab.com
-  IMAGE_NAME: $DOCKER_REGISTRY/emeland/k8s-model
-  GO_VERSION: "1.24"
-
-# Include GitLab security templates
 include:
-  - project: "odc/emeland/modelsrv"
-    ref: "main"
-    file: ".gitlab/ci/base/go-service.gitlab-ci.yml"
+  - project: odc/emeland/modelsrv
+    ref: main
+    file: .gitlab/ci/base/go-service.gitlab-ci.yml
 
 variables:
-  # modelsrv has its own .golangci.yml. Drop TBC's default "-E gosec" so the
-  # project's own lint configuration decides what is enforced.
+  # This repo has its own .golangci.yml. Drop TBC's default "-E gosec" so that
+  # configuration decides what is enforced.
   GO_CI_LINT_ARGS: "./..."
-  # modelsrv has no main package in the repo root; its programs live in cmd/.
-  # Point the SBOM at the server binary (container images get their own SBOM
-  # from docker-sbom).
-  GO_SBOM_OPTS: "-main cmd/modelsrv"
-  # stop the default test to run the e2e tests. Instead run the e2e separately in their own job.
+  # The manager main package is ./cmd, not a root package. Container images get
+  # their own SBOM from docker-sbom.
+  GO_SBOM_OPTS: "-main ./cmd"
+  # test/e2e needs a cluster. The disabled e2e-test job below is the place for it.
   GO_TEST_FLAGS: "-skip TestE2E"
-  # DL3066 (non-numeric user id) is a pre-existing nit in Dockerfile.emelandctl
-  # that the old GitHub CI never checked. Ignore it here so the CI migration can
-  # land; fix the Dockerfile to a numeric UID in a follow-up and drop this.
-  DOCKER_HADOLINT_ARGS: "--ignore DL3066"
 
-
-# modelsrv has no root Dockerfile; lint both real Dockerfiles. hadolint is a
-# single TBC job, so matrix it over the two files like the build.
-docker-hadolint:
-  # DL3066 (non-numeric user id) is a pre-existing nit in Dockerfile.emelandctl
-  # that the old GitHub CI never checked. Ignore it here so the CI migration can
-  # land; fix the Dockerfile to a numeric UID in a follow-up and drop this.
+# The Dockerfile is at the repo root and COPY's from there, so the default
+# context is correct. The cache repo answers 401 and Kaniko then fails the push.
+# Reports from earlier jobs are not build inputs; a missing go-semgrep archive
+# fails the job before Kaniko starts.
+docker-kaniko-build:
+  dependencies: []
+  needs: []
   variables:
-    DOCKER_HADOLINT_ARGS: "--ignore DL3066"
+    DOCKER_BUILD_CACHE_DISABLED: "true"
 
+# None of these jobs consume an earlier stage. Start them immediately.
+go-govulncheck:
+  needs: []
 
-# End-to-end tests in Kind cluster
-# Test currently disabled, as kind setup is flaky in CI environment
+go-semgrep:
+  needs: []
+
+go-mod-outdated:
+  needs: []
+
+# Kind e2e is flaky on the runners, so the job stays off.
 e2e-test:
   rules:
-    #- if: $CI_COMMIT_TAG
-    #- if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-    #- if: $CI_MERGE_REQUEST_ID
     - when: never
   stage: package-test
   image: kindest/node:v1.24.0
   variables:
+    GO_VERSION: "1.27.4"
     DOCKER_TLS_CERTDIR: "/certs"
     DOCKER_HOST: "tcp://docker:2376"
     DOCKER_DRIVER: overlay2
@@ -55,19 +53,14 @@ e2e-test:
     KIND_VERSION: "v0.17.0"
     KUBECTL_VERSION: "v1.24.0"
   before_script:
-    # Install required tools
     - apt-get update && apt-get install -y curl make git
-    # Install kubectl
     - curl -Lo kubectl https://storage.googleapis.com/kubernetes-release/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl
     - chmod +x kubectl && mv kubectl /usr/local/bin/
-    # Install kind
     - curl -Lo ./kind https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64
     - chmod +x ./kind && mv ./kind /usr/local/bin/
-    # Install Go
     - curl -Lo go.tar.gz https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz
     - tar -C /usr/local -xzf go.tar.gz
     - export PATH=$PATH:/usr/local/go/bin
-    # Setup Docker client
     - mkdir -p $DOCKER_CERT_PATH
     - echo "$DOCKER_AUTH_CONFIG" > $HOME/.docker/config.json
   script:

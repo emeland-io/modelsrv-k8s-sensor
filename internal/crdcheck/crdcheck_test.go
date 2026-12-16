@@ -385,3 +385,16 @@ func TestParseChecklist_WhitespaceHandling(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 2)
 }
+func TestCheckResources_UsesProvidedDiscoveryResult(t *testing.T) {
+	checklist := []crdcheck.CRDEntry{
+		{Group: "cert-manager.io", Version: "v1", Resource: "certificates", DisplayName: "Certificate", Category: "CertManager"},
+		{Group: "monitoring.coreos.com", Version: "v1", Resource: "servicemonitors", DisplayName: "ServiceMonitor", Category: "Prometheus"},
+	}
+	lists := []*metav1.APIResourceList{
+		{GroupVersion: "cert-manager.io/v1", APIResources: []metav1.APIResource{{Name: "certificates"}}},
+	}
+	result := crdcheck.CheckResources(logr.Discard(), nil, lists, nil, checklist)
+	assert.Len(t, result.Available, 1)
+	assert.Len(t, result.Missing, 1)
+	assert.Equal(t, "servicemonitors", result.Missing[0].Resource)
+}

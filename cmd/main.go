@@ -31,11 +31,7 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	"github.com/google/uuid"
-	appsv1 "k8s.io/api/apps/v1"
-	batchv1 "k8s.io/api/batch/v1"
-	corev1 "k8s.io/api/core/v1"
-	networkingv1 "k8s.io/api/networking/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/discovery"
@@ -53,6 +49,7 @@ import (
 	"go.emeland.io/modelsrv/pkg/model"
 
 	structurev1alpha1 "gitlab.com/emeland/k8s-model/api/k8s/v1alpha1"
+	"gitlab.com/emeland/k8s-model/internal/apiresources"
 	"gitlab.com/emeland/k8s-model/internal/controller"
 	"gitlab.com/emeland/k8s-model/internal/crdcheck"
 	"gitlab.com/emeland/k8s-model/internal/sensor"
@@ -84,6 +81,11 @@ func main() {
 	var subscriberURLs string
 	var rbacWhitelistPath string
 	var crdChecklistRaw string
+	var setAPIResources stringListFlag
+	var listAPIResources bool
+	var apiResourcesOutput string
+	var apiResourceCheck bool
+	var apiResourceScanInterval time.Duration
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -110,6 +112,19 @@ func main() {
 	flag.StringVar(&crdChecklistRaw, "crd-checklist", envOrDefault("CRD_CHECKLIST", ""),
 		"Comma-separated list of CRDs to check (format: group/version/resource). "+
 			"Overrides the built-in default checklist when set.")
+	flag.Var(&setAPIResources, "set-api-resource",
+		"Override the classification of an API resource: <group/version/resource>=<known|ignored|reported>. "+
+			"Core resources are written v1/<resource>; version and resource may be '*'. Repeatable; "+
+			"overridden by "+apiResourceOverridesEnv+".")
+	flag.BoolVar(&listAPIResources, "list-api-resources", false,
+		"Print the API resource classification table after applying all configuration, then exit.")
+	flag.StringVar(&apiResourcesOutput, "api-resources-output", "table",
+		"Output format for --list-api-resources: table or yaml.")
+	flag.BoolVar(&apiResourceCheck, "api-resource-check",
+		envOrDefault("FEATURE_API_RESOURCE_CHECK", "true") == "true",
+		"Report API resources served by the cluster that the sensor neither maps nor ignores.")
+	flag.DurationVar(&apiResourceScanInterval, "api-resource-scan-interval", 10*time.Minute,
+		"How often to re-run API resource discovery. 0 scans only at startup.")
 	opts := zap.Options{
 		Development: true,
 	}
@@ -117,6 +132,9 @@ func main() {
 	flag.Parse()
 
 	ctrl.SetLogger(zap.New(zap.UseFlagOptions(&opts)))
+
+	apiTable := mustAPIResourceTable(setAPIResources, listAPIResources,
+		isFlagSet(flag.CommandLine, "api-resources-output"), apiResourcesOutput, apiResourceScanInterval)
 
 	disableHTTP2 := func(c *tls.Config) {
 		setupLog.Info("disabling http/2")
@@ -187,10 +205,8 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Check which expected CRDs are available in the cluster.
-	// Findings are emitted later: on the cluster Context once kube-system is
-	// modeled, or on the sensor Node if that namespace never appears.
-	crdReporter := runCRDCheck(mgr, emModel, crdChecklistRaw, sensorID.NodeID)
+	clusterReporters := setupClusterChecks(mgr, emModel, crdChecklistRaw, sensorID.NodeID,
+		apiResourceCheck, apiTable, apiResourceScanInterval)
 
 	c := mgr.GetClient()
 	s := mgr.GetScheme()
@@ -247,19 +263,7 @@ func main() {
 		}
 	}
 
-	workloads := []struct {
-		kind         string
-		resourceType string
-		prototype    client.Object
-		skipFunc     func(client.Object) bool
-	}{
-		{"Deployment", "apps/deployments", &appsv1.Deployment{}, nil},
-		{"StatefulSet", "apps/statefulsets", &appsv1.StatefulSet{}, nil},
-		{"DaemonSet", "apps/daemonsets", &appsv1.DaemonSet{}, nil},
-		{"CronJob", "batch/cronjobs", &batchv1.CronJob{}, nil},
-		{"Job", "batch/jobs", &batchv1.Job{}, controller.IsOwnedByCronJob},
-	}
-	for _, w := range workloads {
+	for _, w := range workloadControllers {
 		r := controller.NewWorkloadReconciler(c, s, emModel, nameIndex, w.prototype, w.kind, w.skipFunc)
 		r.RuleEval = controller.NewRuleEvaluation(ruleRepo, evaluator, w.resourceType)
 		if err = r.SetupWithManager(mgr); err != nil {
@@ -268,15 +272,7 @@ func main() {
 		}
 	}
 
-	apiResources := []struct {
-		kind         string
-		resourceType string
-		prototype    client.Object
-	}{
-		{"Service", "/services", &corev1.Service{}},
-		{"Ingress", "networking.k8s.io/ingresses", &networkingv1.Ingress{}},
-	}
-	for _, a := range apiResources {
+	for _, a := range apiInstanceControllers {
 		r := controller.NewAPIInstanceReconciler(c, s, emModel, nameIndex, a.prototype, a.kind)
 		r.RuleEval = controller.NewRuleEvaluation(ruleRepo, evaluator, a.resourceType)
 		if err = r.SetupWithManager(mgr); err != nil {
@@ -292,15 +288,8 @@ func main() {
 	mustRegisterFindingTypes(emModel)
 
 	// Create binding reconcilers first so we can wire them into the role reconcilers.
-	rbacBindings := []struct {
-		kind      string
-		prototype client.Object
-	}{
-		{"RoleBinding", &rbacv1.RoleBinding{}},
-		{"ClusterRoleBinding", &rbacv1.ClusterRoleBinding{}},
-	}
-	var bindingReconcilers = make([]*controller.RoleBindingReconciler, 0, len(rbacBindings))
-	for _, rb := range rbacBindings {
+	var bindingReconcilers = make([]*controller.RoleBindingReconciler, 0, len(rbacBindingControllers))
+	for _, rb := range rbacBindingControllers {
 		rbc := controller.NewRoleBindingReconciler(c, s, emModel, nameIndex, rb.prototype, rb.kind, rbacWhitelist)
 		if err = rbc.SetupWithManager(mgr); err != nil {
 			setupLog.Error(err, "unable to create controller", "controller", rb.kind)
@@ -309,14 +298,7 @@ func main() {
 		bindingReconcilers = append(bindingReconcilers, rbc)
 	}
 
-	rbacRoles := []struct {
-		kind      string
-		prototype client.Object
-	}{
-		{"Role", &rbacv1.Role{}},
-		{"ClusterRole", &rbacv1.ClusterRole{}},
-	}
-	for _, rr := range rbacRoles {
+	for _, rr := range rbacRoleControllers {
 		rc := controller.NewRoleReconciler(c, s, emModel, nameIndex, rr.prototype, rr.kind, rbacWhitelist)
 		// Wire binding reconcilers so late-arriving roles can re-enqueue
 		// pending bindings. Routing picks the matching reconciler by scope.
@@ -330,18 +312,18 @@ func main() {
 	}
 
 	if err = (&controller.NamespaceReconciler{
-		Client:      c,
-		Scheme:      s,
-		Model:       emModel,
-		Index:       nameIndex,
-		RuleEval:    controller.NewRuleEvaluation(ruleRepo, evaluator, "/namespaces"),
-		CRDReporter: crdReporter,
+		Client:    c,
+		Scheme:    s,
+		Model:     emModel,
+		Index:     nameIndex,
+		RuleEval:  controller.NewRuleEvaluation(ruleRepo, evaluator, "/namespaces"),
+		Reporters: clusterReporters,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "unable to create controller", "controller", "Namespace")
 		os.Exit(1)
 	}
-	if err = controller.SetupCRDMissingFallback(mgr, crdReporter); err != nil {
-		setupLog.Error(err, "unable to set up CRD missing fallback")
+	if err = controller.SetupClusterSubjectFallback(mgr, clusterReporters); err != nil {
+		setupLog.Error(err, "unable to set up cluster-level finding fallback")
 		os.Exit(1)
 	}
 
@@ -399,21 +381,39 @@ func main() {
 	}
 }
 
-func runCRDCheck(mgr ctrl.Manager, emModel model.Model, crdChecklistRaw string, nodeID uuid.UUID) *crdcheck.Reporter {
-	log := setupLog.WithName("crdcheck")
-	checklist := crdcheck.DefaultChecklist
-	if crdChecklistRaw != "" {
-		parsed, err := crdcheck.ParseChecklist(crdChecklistRaw)
-		if err != nil {
-			log.Error(err, "unable to parse --crd-checklist", "raw", crdChecklistRaw)
-			os.Exit(1)
-		}
-		checklist = parsed
-		log.Info("using --crd-checklist override", "raw", crdChecklistRaw, "parsed", len(checklist))
+// setupClusterChecks runs the CRD and API resource checks. One discovery fetch
+// at startup feeds both. Their findings are emitted later: on the cluster
+// Context once kube-system is modeled, or on the sensor Node if that namespace
+// never appears.
+func setupClusterChecks(
+	mgr ctrl.Manager,
+	emModel model.Model,
+	crdChecklistRaw string,
+	nodeID uuid.UUID,
+	apiResourceCheck bool,
+	apiTable *apiresources.Table,
+	apiResourceScanInterval time.Duration,
+) []controller.ClusterSubjectReporter {
+	var clusterReporters []controller.ClusterSubjectReporter
+	discoveryClient, err := newDiscoveryClient(mgr)
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client; CRD and API resource checks disabled")
 	} else {
-		log.Info("using default CRD checklist", "size", len(checklist))
+		groups, lists, discoveryErr := discoveryClient.ServerGroupsAndResources()
+		clusterReporters = append(clusterReporters,
+			runCRDCheck(emModel, crdChecklistRaw, nodeID, groups, lists, discoveryErr))
+		if apiResourceCheck {
+			clusterReporters = append(clusterReporters, setupAPIResourceCheck(mgr, emModel, apiTable,
+				discoveryClient, apiResourceScanInterval, nodeID, lists, discoveryErr))
+		} else {
+			setupLog.Info("API resource check disabled")
+		}
 	}
+	return clusterReporters
+}
 
+func newDiscoveryClient(mgr ctrl.Manager) (discovery.DiscoveryInterface, error) {
+	log := setupLog.WithName("discovery")
 	cfg := mgr.GetConfig()
 	if cfg != nil {
 		log.Info("creating discovery client",
@@ -431,16 +431,53 @@ func runCRDCheck(mgr ctrl.Manager, emModel model.Model, crdChecklistRaw string, 
 	} else {
 		log.Info("manager rest.Config is nil before discovery client creation")
 	}
+	return discovery.NewDiscoveryClientForConfig(cfg)
+}
 
-	discoveryClient, err := discovery.NewDiscoveryClientForConfig(cfg)
-	if err != nil {
-		log.Error(err, "unable to create discovery client for CRD check")
-		return nil
+func runCRDCheck(
+	emModel model.Model,
+	crdChecklistRaw string,
+	nodeID uuid.UUID,
+	groups []*metav1.APIGroup,
+	lists []*metav1.APIResourceList,
+	discoveryErr error,
+) *crdcheck.Reporter {
+	log := setupLog.WithName("crdcheck")
+	checklist := crdcheck.DefaultChecklist
+	if crdChecklistRaw != "" {
+		parsed, err := crdcheck.ParseChecklist(crdChecklistRaw)
+		if err != nil {
+			log.Error(err, "unable to parse --crd-checklist", "raw", crdChecklistRaw)
+			os.Exit(1)
+		}
+		checklist = parsed
+		log.Info("using --crd-checklist override", "raw", crdChecklistRaw, "parsed", len(checklist))
+	} else {
+		log.Info("using default CRD checklist", "size", len(checklist))
 	}
-	log.Info("discovery client created", "fallbackNodeID", nodeID.String())
-	crdResult := crdcheck.Check(context.Background(), log, discoveryClient, checklist)
+	crdResult := crdcheck.CheckResources(log, groups, lists, discoveryErr, checklist)
 	crdcheck.Log(log, crdResult)
 	return crdcheck.NewReporter(log, emModel, crdResult, nodeID)
+}
+
+func setupAPIResourceCheck(
+	mgr ctrl.Manager,
+	emModel model.Model,
+	table *apiresources.Table,
+	disc discovery.DiscoveryInterface,
+	interval time.Duration,
+	nodeID uuid.UUID,
+	lists []*metav1.APIResourceList,
+	discoveryErr error,
+) *apiresources.Reporter {
+	reporter := apiresources.NewReporter(setupLog, emModel, table, nodeID)
+	reporter.Apply(lists, discoveryErr)
+	if err := mgr.Add(&apiresources.Scanner{Reporter: reporter, Discovery: disc, Interval: interval}); err != nil {
+		setupLog.Error(err, "unable to add API resource scanner")
+		os.Exit(1)
+	}
+	setupLog.Info("API resource check enabled", "scanInterval", interval.String())
+	return reporter
 }
 
 func mustRegisterFindingTypes(emModel model.Model) {
@@ -454,6 +491,10 @@ func mustRegisterFindingTypes(emModel model.Model) {
 	}
 	if err := controller.RegisterImageFindingTypes(emModel); err != nil {
 		setupLog.Error(err, "unable to register image finding types")
+		os.Exit(1)
+	}
+	if err := apiresources.RegisterFindingType(emModel); err != nil {
+		setupLog.Error(err, "unable to register API resource finding type")
 		os.Exit(1)
 	}
 }

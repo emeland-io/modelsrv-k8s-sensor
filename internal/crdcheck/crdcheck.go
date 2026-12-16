@@ -127,6 +127,19 @@ type CheckResult struct {
 // Check probes the cluster's discovery API for each entry in checklist.
 // It does not fail on missing CRDs; those are returned in result.Missing.
 func Check(ctx context.Context, log logr.Logger, client discovery.DiscoveryInterface, checklist []CRDEntry) CheckResult {
+	groups, resourceLists, err := client.ServerGroupsAndResources()
+	return CheckResources(log, groups, resourceLists, err, checklist)
+}
+
+// CheckResources evaluates checklist against a discovery result the caller
+// already fetched, so one ServerGroupsAndResources call can serve several checks.
+func CheckResources(
+	log logr.Logger,
+	groups []*metav1.APIGroup,
+	resourceLists []*metav1.APIResourceList,
+	err error,
+	checklist []CRDEntry,
+) CheckResult {
 	var result CheckResult
 	if log.GetSink() == nil {
 		log = logr.Discard()
@@ -137,11 +150,6 @@ func Check(ctx context.Context, log logr.Logger, client discovery.DiscoveryInter
 		"checklistSize", len(checklist),
 		"checklist", crdEntryStrings(checklist),
 	)
-
-	// Fetch all server resources once to avoid per-CRD round-trips.
-	// ServerGroupsAndResources can return partial results alongside an error
-	// (e.g. when some API groups are unreachable). We use whatever data we get.
-	groups, resourceLists, err := client.ServerGroupsAndResources()
 	log.Info("ServerGroupsAndResources returned",
 		"err", errString(err),
 		"errType", fmt.Sprintf("%T", err),
