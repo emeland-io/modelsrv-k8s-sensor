@@ -59,6 +59,24 @@ helm template test ./charts/modelsrv-k8s-sensor \
 
 Set `operator.emelandIdentity.enabled=false` to skip creating `System`, `API`, and `Component` resources.
 
+### API resource check
+
+| Value | Default | Description |
+|---|---|---|
+| `manager.apiResourceCheck` | `true` | Report API resources the sensor neither maps nor ignores |
+| `manager.apiResourceScanInterval` | `"10m"` | Re-scan period; `"0"` scans only at startup |
+| `manager.apiResources` | `{}` | Classification overrides, rendered as `--set-api-resource` args |
+
+```yaml
+manager:
+  apiResources:
+    "cert-manager.io/*/*": ignored
+    "monitoring.coreos.com/v1/servicemonitors": reported
+```
+
+`API_RESOURCE_OVERRIDES` set on the Deployment (e.g. `kubectl set env`) takes
+precedence over these values.
+
 ## Upgrading
 
 For release installs, upgrade both charts to the same `--version`. After **`make manifests`**, Helm **`version`** and **`appVersion`** in both operator and CRD `Chart.yaml` files are rewritten from the Makefile **`VERSION`**.

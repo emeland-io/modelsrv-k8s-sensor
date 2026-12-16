@@ -73,9 +73,23 @@
         "apiPort",
         "allowInboundPush",
         "helmReleaseScanning",
-        "subscriberUrls"
+        "subscriberUrls",
+        "apiResourceCheck",
+        "apiResourceScanInterval",
+        "apiResources"
       ],
       "properties": {
+        "apiResourceCheck": { "type": "boolean" },
+        "apiResourceScanInterval": {
+          "type": "string",
+          "pattern": "^(0|([0-9]+(\\.[0-9]+)?(ns|us|µs|ms|s|m|h))+)$",
+          "description": "Go duration between API resource re-scans; 0 scans only at startup"
+        },
+        "apiResources": {
+          "type": "object",
+          "description": "API resource classification overrides: <group/version/resource> -> label",
+          "additionalProperties": { "type": "string", "enum": ["known", "ignored", "reported"] }
+        },
         "leaderElect": { "type": "boolean" },
         "healthProbeBindAddress": {
           "type": "string",

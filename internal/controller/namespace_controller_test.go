@@ -34,6 +34,7 @@ import (
 	mdlctx "go.emeland.io/modelsrv/pkg/model/context"
 	"go.emeland.io/modelsrv/pkg/model/finding"
 
+	"gitlab.com/emeland/k8s-model/internal/apiresources"
 	"gitlab.com/emeland/k8s-model/internal/crdcheck"
 )
 
@@ -192,6 +193,38 @@ var _ = Describe("NamespaceReconciler", func() {
 		Expect(matched).To(Equal(2))
 	})
 
+	It("should attach UnknownK8sAPIResource findings to the cluster Context", func() {
+		ctx := context.Background()
+		ksUID := uuid.New()
+		ksNS := &corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID(ksUID.String())},
+		}
+		b, err := backend.New()
+		Expect(err).NotTo(HaveOccurred())
+
+		apiReporter := apiresources.NewReporter(logr.Discard(), b.GetModel(), apiresources.NewDefaultTable(), uuid.New())
+		apiReporter.Apply([]*metav1.APIResourceList{{
+			GroupVersion: "foo.io/v1",
+			APIResources: []metav1.APIResource{{Name: "widgets", Kind: "Widget", Namespaced: true}},
+		}}, nil)
+
+		r := &NamespaceReconciler{
+			Client:    newFakeClient(ksNS),
+			Scheme:    testScheme,
+			Model:     b.GetModel(),
+			Index:     NewNameIndex(),
+			Reporters: []ClusterSubjectReporter{apiReporter},
+		}
+		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "kube-system"}})
+		Expect(err).NotTo(HaveOccurred())
+
+		f := b.GetModel().GetFindingById(apiresources.FindingID(apiresources.Key{Group: "foo.io", Version: "v1", Resource: "widgets"}))
+		Expect(f).NotTo(BeNil())
+		Expect(f.GetResources()).To(HaveLen(1))
+		Expect(f.GetResources()[0].ResourceId).To(Equal(ksUID))
+		Expect(f.GetResources()[0].ResourceType).To(Equal(events.ContextResource))
+	})
+
 	It("should attach CRD-missing findings to the cluster context", func() {
 		ctx := context.Background()
 		ksUID := uuid.New()
@@ -216,11 +249,11 @@ var _ = Describe("NamespaceReconciler", func() {
 		reporter := crdcheck.NewReporter(logr.Discard(), b.GetModel(), result, nodeID)
 
 		r := &NamespaceReconciler{
-			Client:      fakeClient,
-			Scheme:      testScheme,
-			Model:       b.GetModel(),
-			Index:       idx,
-			CRDReporter: reporter,
+			Client:    fakeClient,
+			Scheme:    testScheme,
+			Model:     b.GetModel(),
+			Index:     idx,
+			Reporters: []ClusterSubjectReporter{reporter},
 		}
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "kube-system"}})
 		Expect(err).NotTo(HaveOccurred())
@@ -248,7 +281,7 @@ var _ = Describe("NamespaceReconciler", func() {
 		nodeID := uuid.New()
 		reporter := crdcheck.NewReporter(logr.Discard(), b.GetModel(), result, nodeID)
 
-		fallback := &crdMissingFallback{Client: newFakeClient(), Reporter: reporter}
+		fallback := &clusterSubjectFallback{Client: newFakeClient(), Reporters: []ClusterSubjectReporter{reporter}}
 		Expect(fallback.Start(ctx)).To(Succeed())
 
 		findings, err := b.GetModel().GetFindings()
@@ -275,7 +308,7 @@ var _ = Describe("NamespaceReconciler", func() {
 		}
 		reporter := crdcheck.NewReporter(logr.Discard(), b.GetModel(), result, uuid.New())
 
-		fallback := &crdMissingFallback{Client: newFakeClient(ksNS), Reporter: reporter}
+		fallback := &clusterSubjectFallback{Client: newFakeClient(ksNS), Reporters: []ClusterSubjectReporter{reporter}}
 		Expect(fallback.Start(ctx)).To(Succeed())
 
 		findings, err := b.GetModel().GetFindings()
@@ -306,11 +339,11 @@ var _ = Describe("NamespaceReconciler", func() {
 		reporter := crdcheck.NewReporter(logr.Discard(), b.GetModel(), result, nodeID)
 
 		r := &NamespaceReconciler{
-			Client:      newFakeClient(ksNS),
-			Scheme:      testScheme,
-			Model:       b.GetModel(),
-			Index:       idx,
-			CRDReporter: reporter,
+			Client:    newFakeClient(ksNS),
+			Scheme:    testScheme,
+			Model:     b.GetModel(),
+			Index:     idx,
+			Reporters: []ClusterSubjectReporter{reporter},
 		}
 		_, err = r.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: "kube-system"}})
 		Expect(err).NotTo(HaveOccurred())

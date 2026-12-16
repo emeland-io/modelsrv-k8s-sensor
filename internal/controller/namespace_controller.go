@@ -34,20 +34,27 @@ import (
 	"go.emeland.io/modelsrv/pkg/events"
 	"go.emeland.io/modelsrv/pkg/model"
 	"go.emeland.io/modelsrv/pkg/model/common"
-
-	"gitlab.com/emeland/k8s-model/internal/crdcheck"
 )
+
+// ClusterSubjectReporter emits cluster-level findings that attach to the
+// cluster Context (kube-system), or to the sensor Node when it is absent.
+// Implemented by *crdcheck.Reporter and *apiresources.Reporter.
+type ClusterSubjectReporter interface {
+	ReportWithContext(clusterContextID uuid.UUID)
+	ReportFallback()
+	ClearContext()
+}
 
 // NamespaceReconciler reconciles Namespace objects into EmELand Context entities.
 // The kube-system namespace becomes the root cluster context; all other namespaces
 // become child contexts with kube-system as parent.
 type NamespaceReconciler struct {
 	client.Client
-	Scheme      *runtime.Scheme
-	Model       model.Model
-	Index       *NameIndex
-	RuleEval    *RuleEvaluation
-	CRDReporter *crdcheck.Reporter
+	Scheme    *runtime.Scheme
+	Model     model.Model
+	Index     *NameIndex
+	RuleEval  *RuleEvaluation
+	Reporters []ClusterSubjectReporter
 
 	mu               sync.RWMutex
 	clusterContextID uuid.UUID
@@ -77,7 +84,9 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 			if req.Name == "kube-system" {
 				log.Info("kube-system namespace gone; clearing cluster Context for CRD findings")
 				r.setClusterContextID(uuid.Nil)
-				r.CRDReporter.ClearContext()
+				for _, rep := range r.Reporters {
+					rep.ClearContext()
+				}
 			}
 			id := r.Index.Delete(KindContext, req.Name)
 			if id != uuid.Nil {
@@ -115,10 +124,12 @@ func (r *NamespaceReconciler) Reconcile(ctx context.Context, req ctrl.Request) (
 	}
 	r.Index.Put(KindContext, req.Name, id)
 	if ns.Name == "kube-system" {
-		log.Info("kube-system modeled; attaching CRDNotAvailable findings to cluster Context",
-			"clusterContextID", id.String(),
+		log.Info("kube-system modeled; attaching cluster-level findings to cluster Context",
+			"clusterContextID", id.String(), "reporters", len(r.Reporters),
 		)
-		r.CRDReporter.ReportWithContext(id)
+		for _, rep := range r.Reporters {
+			rep.ReportWithContext(id)
+		}
 	}
 	r.reconcileContextParentFinding(id, ns)
 	r.RuleEval.run(ns)
@@ -133,46 +144,41 @@ func (r *NamespaceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Complete(r)
 }
 
-// crdMissingFallback attaches CRDNotAvailable findings to the sensor Node
+// clusterSubjectFallback attaches cluster-level findings to the sensor Node
 // when kube-system is not in the cluster (so there is no cluster Context).
-type crdMissingFallback struct {
-	Client   client.Client
-	Reporter *crdcheck.Reporter
+type clusterSubjectFallback struct {
+	Client    client.Client
+	Reporters []ClusterSubjectReporter
 }
 
 // Start runs after the manager cache has synced. If kube-system exists,
-// NamespaceReconciler will attach findings to the cluster Context; this
-// only fires the Node fallback when that namespace is absent.
-func (f *crdMissingFallback) Start(ctx context.Context) error {
-	log := logr.FromContext(ctx).WithName("crdcheck-fallback")
-	if f == nil || f.Reporter == nil {
-		log.Info("CRD missing fallback runnable skipped; reporter is nil")
-		return nil
-	}
+// NamespaceReconciler attaches findings to the cluster Context; this only
+// fires the Node fallback when that namespace is absent.
+func (f *clusterSubjectFallback) Start(ctx context.Context) error {
+	log := logr.FromContext(ctx).WithName("cluster-subject-fallback")
 	ns := &corev1.Namespace{}
 	if err := f.Client.Get(ctx, client.ObjectKey{Name: "kube-system"}, ns); err != nil {
-		log.Info("kube-system not found after cache sync; attaching CRD findings to sensor Node",
+		log.Info("kube-system not found after cache sync; attaching cluster-level findings to sensor Node",
 			"err", err.Error(),
 		)
-		f.Reporter.ReportFallback()
+		for _, rep := range f.Reporters {
+			rep.ReportFallback()
+		}
 		return nil
 	}
-	log.Info("kube-system present after cache sync; NamespaceReconciler will attach CRD findings to cluster Context",
+	log.Info("kube-system present after cache sync; NamespaceReconciler will attach cluster-level findings",
 		"uid", string(ns.UID),
 	)
 	return nil
 }
 
-// SetupCRDMissingFallback registers a runnable that falls back to the sensor
-// Node when kube-system never appears. No-op when reporter is nil.
-func SetupCRDMissingFallback(mgr ctrl.Manager, reporter *crdcheck.Reporter) error {
-	if reporter == nil {
+// SetupClusterSubjectFallback registers a runnable that falls back to the
+// sensor Node when kube-system never appears. No-op without reporters.
+func SetupClusterSubjectFallback(mgr ctrl.Manager, reporters []ClusterSubjectReporter) error {
+	if len(reporters) == 0 {
 		return nil
 	}
-	return mgr.Add(&crdMissingFallback{
-		Client:   mgr.GetClient(),
-		Reporter: reporter,
-	})
+	return mgr.Add(&clusterSubjectFallback{Client: mgr.GetClient(), Reporters: reporters})
 }
 
 // reconcileContextParentFinding checks the context-parent annotation and emits

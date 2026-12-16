@@ -58,6 +58,13 @@ spec:
             {{- if not .Values.manager.metricsSecure }}
             - --metrics-secure=false
             {{- end }}
+            {{- if not .Values.manager.apiResourceCheck }}
+            - --api-resource-check=false
+            {{- end }}
+            - --api-resource-scan-interval={{ .Values.manager.apiResourceScanInterval }}
+            {{- range $key, $label := .Values.manager.apiResources }}
+            - {{ printf "--set-api-resource=%s=%s" $key $label | quote }}
+            {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.service.port }}
