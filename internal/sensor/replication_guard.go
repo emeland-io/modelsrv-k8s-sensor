@@ -82,7 +82,7 @@ func readRequestBody(r *http.Request, limit int) []byte {
 	_ = r.Body.Close()
 	if err != nil {
 		r.Body = http.NoBody
-		return []byte("<read error: " + err.Error() + ">")
+		return []byte("read error: " + err.Error())
 	}
 	restore := data
 	logged := data
