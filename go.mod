@@ -1,6 +1,6 @@
 module gitlab.com/emeland/k8s-model
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/go-logr/logr v1.4.4
@@ -9,7 +9,7 @@ require (
 	github.com/onsi/ginkgo/v2 v2.22.0
 	github.com/onsi/gomega v1.36.1
 	github.com/stretchr/testify v1.12.1
-	go.emeland.io/modelsrv v0.16.0
+	go.emeland.io/modelsrv v0.16.1
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.31.0
 	k8s.io/apimachinery v0.31.0
