@@ -52,6 +52,22 @@
         "name": { "type": "string" }
       }
     },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "ca": {
+          "type": "object",
+          "description": "trusted ca certificates in pem format",
+          "required": ["kind", "name", "key"],
+          "properties": {
+            "kind": { "type": "string", "enum": ["ConfigMap", "Secret"] },
+            "name": { "type": "string" },
+            "key": { "type": "string" },
+            "mountPath": { "type": "string", "description": "where to mount the certificate in the container, not needed with the default image" }
+          }
+        }
+      }
+    },
     "podAnnotations": {
       "type": "object",
       "additionalProperties": { "type": "string" }

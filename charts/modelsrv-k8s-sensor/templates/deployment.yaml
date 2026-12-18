@@ -33,10 +33,27 @@ spec:
       serviceAccountName: {{ include "modelsrv-k8s-sensor.serviceAccountName" . }}
       securityContext:
         {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      volumes:
+        {{- with .Values.tls.ca }}
+        - name: trusted-ca-certificates
+          {{- if eq .kind "ConfigMap" }}
+          configMap:
+            name: {{ .name | quote }}
+          {{- else if eq .kind "Secret" }}
+          secret:
+            name: {{ .name | quote }}
+          {{- end }}
+      {{- end }}
       containers:
         - name: manager
           image: {{ printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          volumeMounts:
+          {{- with .Values.tls.ca }}
+            - name: trusted-ca-certificates
+              mountPath: {{ .mountPath | default "/etc/ssl/certs/trusted-ca-bundle.pem" | quote }}
+              subPath: {{ .key | quote }}
+          {{- end }}
           command:
             - /manager
           args:

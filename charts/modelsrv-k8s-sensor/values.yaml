@@ -29,6 +29,14 @@ securityContext:
     drop:
       - ALL
 
+# trusted ca certificates in pem format 
+tls:
+  ca:
+    # kind: ConfigMap # or Secret
+    # name: ""
+    # key: ""
+    # mountPath: "/etc/ssl/certs/trusted-ca-bundle.pem" # Optional
+
 # Manager container args (controller-runtime)
 manager:
   leaderElect: true
