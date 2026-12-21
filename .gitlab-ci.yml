@@ -42,7 +42,7 @@ e2e-test:
   rules:
     - when: never
   stage: package-test
-  image: kindest/node:v1.24.0
+  image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
   variables:
     GO_VERSION: "1.27.4"
     DOCKER_TLS_CERTDIR: "/certs"
